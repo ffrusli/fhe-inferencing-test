@@ -1,0 +1,190 @@
+# <<<<< FHE INFERENCING >>>>>
+
+import torch
+import torchvision
+from torchvision import datasets, transforms
+import csv
+from function_telegram_bot import telegram_bot_text_print
+import os
+import time
+import numpy as np
+import pandas as pd
+from Pyfhel import Pyfhel, PyCtxt
+
+# === CONFIGURATION ===
+drive_prefix = "/content/drive/My Drive/Colab/E2N2"
+model_name = "lenet5"         # 'lenet5' or 'snnlenet5bntt'
+dataset_name = "mnist"        # 'mnist', 'fashion', 'cifar10'
+test_set_name = "MNIST"       # 'MNIST', 'FashionMNIST', 'CIFAR10'
+n = 2048                      # 2048, 4096, or 8192
+t = 65537
+
+log_csv_path = f"{drive_prefix}/logs/encrypted_computation_log.csv"
+total_samples = 10000
+
+# === LOAD FHE CONTEXT AND KEYS ===
+model_folder = f"{drive_prefix}/topmodels"
+dataset_folder = f"{drive_prefix}/datasets"
+
+def load_pyfhel_context(ctx_path, pubkey_path, seckey_path):
+    HE = Pyfhel()
+    HE.contextLoad(ctx_path)
+    HE.from_bytes_publicKey(open(pubkey_path, 'rb').read())
+    HE.from_bytes_secretKey(open(seckey_path, 'rb').read())
+    return HE
+
+# Model context and keys
+model_ctx_path    = f"{model_folder}/{model_name}_{dataset_name}_Poly_weights_context_n{n}_t{t}.ctx"
+model_pubkey_path = f"{model_folder}/{model_name}_{dataset_name}_Poly_weights_pubkey_n{n}_t{t}.key"
+model_seckey_path = f"{model_folder}/{model_name}_{dataset_name}_Poly_weights_seckey_n{n}_t{t}.key"
+
+# Data context and keys (useful if needed for decrypting test labels, not always required)
+data_ctx_path    = f"{dataset_folder}/{test_set_name}_context_n{n}_t{t}.ctx"
+data_pubkey_path = f"{dataset_folder}/{test_set_name}_pubkey_n{n}_t{t}.key"
+data_seckey_path = f"{dataset_folder}/{test_set_name}_seckey_n{n}_t{t}.key"
+
+HE = load_pyfhel_context(model_ctx_path, model_pubkey_path, model_seckey_path)
+
+# === LOAD ENCRYPTED MODEL WEIGHTS ===
+weights_enc_path = f"{model_folder}/{model_name}_{dataset_name}_Poly_weights_weights_enc_n{n}_t{t}.npy"
+weights_enc = np.load(weights_enc_path, allow_pickle=True)
+
+# (You need to define a function to decode and use these weights in your inference below.
+# For simplicity, we assume weights_enc is a list of lists, each element is a PyCtxt or enc weight array.)
+
+# === LOAD ENCRYPTED TEST SET AND LABELS ===
+test_data_enc_path = f"{dataset_folder}/{test_set_name}_test_enc_n{n}_t{t}.npy"
+labels_enc_path = f"{dataset_folder}/{test_set_name}_labels_enc_n{n}_t{t}.npy"
+X_test_enc = np.load(test_data_enc_path, allow_pickle=True)
+y_test_enc = np.load(labels_enc_path, allow_pickle=True)
+
+# === MAIN INFERENCE PIPELINE ===
+# --- PolyReLU: Degree-2 or Degree-3 polynomial approximation ---
+class PolyReLU(nn.Module):
+    def __init__(self, a=0.125, b=0.5):
+        super().__init__()
+        self.a = a
+        self.b = b
+    def forward(self, x):
+        return self.a * x * x + self.b * x
+
+# --- Standard LIFCell with spike count tracking ---
+class LIFCellWithSpikeCount(LIFCell):
+    def __init__(self, p):
+        super().__init__(p)
+        self.spike_count = 0
+
+    def forward(self, x, s=None):
+        out, new_state = super().forward(x, s)
+        self.spike_count += (out > 0).sum().item()
+        return out, new_state
+
+    def reset_spikes(self):
+        self.spike_count = 0
+
+# --- PolyLIFCell: Polynomial activation in LIF ---
+class PolyLIFCell(LIFCell):
+    def __init__(self, p, degree=2):
+        super().__init__(p)
+        self.degree = degree
+        self.spike_count = 0
+
+    def forward(self, x, s=None):
+        # ENFORCE float dtype here
+        #print(f"[PolyLIFCell] x.dtype: {x.dtype}, min: {x.min().item()}, max: {x.max().item()}")
+        assert x.dtype in (torch.float32, torch.float64), f"Input to PolyLIFCell is {x.dtype}, expected float32/64"
+        
+        if self.degree == 2: 
+            poly_x = -0.10 * x**2 + 0.5 * x + 0.15 # This is call Quadratic PolyLIF or 0.5 2.0 1.0 / 0.5 0.7 0.1
+            #poly_x = 2.0 * (x - 0.5) # This is Degree=1 polynomial
+        elif self.degree == 3:
+            poly_x = 0.05 * x**3 + 0.3 * x**2 + 0.6 * x
+        else:
+            poly_x = x
+        out, new_state = super().forward(poly_x, s)
+        self.spike_count += (out > 0).sum().item()
+        return out, new_state
+
+def he_inference(input_ctxt, weights, model_type='dnn'):
+    # This is a DUMMY example. You must implement your actual layer-by-layer HE inference.
+    # Example for a single FC layer:
+    result = []
+    for w in weights:
+        ct_sum = HE.encryptInt(0)
+        for xi, wi in zip(input_ctxt, w):
+            ct_sum += xi * int(wi)    # Pyfhel supports * and +
+        if model_type == 'dnn':
+            ct_sum = HE.PolyReLU(ct_sum)
+        elif model_type == 'snn':
+            ct_sum = HE.PolyLIFCell(ct_sum)
+        result.append(ct_sum)
+    return result
+
+enc_dec_start = time.perf_counter()
+# Example: For time logging, decrypt first label to test
+test_decrypt = HE.decryptInt(y_test_enc[0])
+enc_dec_end = time.perf_counter()
+enc_dec_time = enc_dec_end - enc_dec_start
+
+# === RUN INFERENCE AND DECRYPTION ===
+predictions = []
+wrong_count = 0
+inference_start = time.perf_counter()
+
+for idx in range(total_samples):
+    # Load encrypted sample and label
+    x_enc = X_test_enc[idx]
+    y_enc = y_test_enc[idx]
+
+    # Run encrypted inference
+    # NOTE: x_enc is a list of encrypted PyCtxts (one per feature/pixel)
+    out_ctxts = he_inference(x_enc, weights_enc, model_type=('dnn' if model_name == 'lenet5' else 'snn'))
+
+    # Decrypt outputs and select argmax
+    logits = [HE.decryptInt(o) for o in out_ctxts]
+    pred = int(np.argmax(logits))
+    true_label = HE.decryptInt(y_enc)
+    predictions.append(pred)
+    if pred != true_label:
+        wrong_count += 1
+
+inference_end = time.perf_counter()
+total_time = inference_end - inference_start
+accuracy = 100 * (total_samples - wrong_count) / total_samples
+
+# === NOISE BUDGET LOGGING (OPTIONAL, for the first sample) ===
+# Pyfhel supports noise budget querying (if you want to log)
+noise_budgets = [HE.noise_budget(x_enc[0])]
+# You can extend this to per-layer or per-operation noise budgets
+
+# === LOG RESULTS ===
+import csv
+
+log_row = {
+    "model": model_name,
+    "n": n,
+    "t": t,
+    "num_samples": total_samples,
+    "enc_dec_time_sec": round(enc_dec_time, 2),
+    "inference_time_sec": round(total_time, 2),
+    "accuracy": round(accuracy, 2),
+    "timestamp": time.strftime('%Y-%m-%d %H:%M:%S'),
+}
+
+file_exists = os.path.isfile(log_csv_path)
+with open(log_csv_path, 'a', newline='') as csvfile:
+    fieldnames = ["model", "n", "t", "num_samples", "enc_dec_time_sec", "inference_time_sec", "accuracy", "timestamp"]
+    writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+    if not file_exists:
+        writer.writeheader()
+    writer.writerow(log_row)
+
+# === PRINT SUMMARY ===
+telegram_bot_text_print(f"Model: {model_name}, Dataset: {dataset_name}, n: {n}, t: {t}")
+telegram_bot_text_print(f"Total Samples: {total_samples}")
+telegram_bot_text_print(f"Encrypted Decrypt time (1st sample): {enc_dec_time:.2f} sec")
+telegram_bot_text_print(f"Total Inference Time: {total_time:.2f} sec")
+telegram_bot_text_print(f"Accuracy: {accuracy:.2f}%")
+telegram_bot_text_print(f"Wrongly classified: {wrong_count} out of {total_samples}")
+telegram_bot_text_print(f"Log saved to: {log_csv_path}")
+telegram_bot_text_print(f"Noise budget (1st sample): {noise_budgets[0]} bits")
