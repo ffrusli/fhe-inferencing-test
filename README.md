@@ -178,7 +178,7 @@ At the time of the thesis, the pipeline was operational up to the encrypted feat
 
 ## 🙏 Acknowledgements
 
-Thanks to Prof. Mohammad Shafique and the team at NYU Abu Dhabi for proposing the topic, and to my supervisors for their guidance.
+Thanks to Prof. Mohammad Shafique, Dr. Alberto and Dr. Rachmad at NYU Abu Dhabi for proposing the topic, and to my supervisors Prof. Maurizion and Dr. Farzad in PoliTo for their guidance.
 
 ## 👤 Author
 
