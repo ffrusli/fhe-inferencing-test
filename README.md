@@ -75,7 +75,7 @@ fhe-inferencing-test/
 └── 📄 README.md
 ```
 
-> 🔑 **Telegram notifications (optional):** open `telegram_bot.txt` and replace `YOUR_TELEGRAM_BOT_TOKEN` and `YOUR CHAT ID` with your own bot token (from [@BotFather](https://t.me/BotFather)) and chat ID. Never commit a real token.
+> 🔑 **Telegram notifications (optional):** open `telegram_bot.txt` and replace `PASTE_YOUR_TELEGRAM_TOKEN_HERE` and `PASTE_YOUR_CHAT_ID_HERE` with your own bot token (from [@BotFather](https://t.me/BotFather)) and chat ID.
 
 | Notebook | Purpose |
 |---|---|
