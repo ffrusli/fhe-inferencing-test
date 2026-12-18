@@ -1,0 +1,5 @@
+# write your token and your chat ID below
+
+bot_token: 'PASTE YOUR TELEGRAM TOKEN HERE' # Bot Token
+
+bot_chatID: 'PASTE YOUR CHAT ID HERE' # Chat ID
